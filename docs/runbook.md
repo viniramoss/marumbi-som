@@ -44,6 +44,14 @@ Pastas de pacotes baixados da internet: antes de rodar scripts, no PowerShell
    nenhum dispositivo, o adaptador USB pode ter saído do lugar (peça para tirarem e colocarem de volta na mesma porta).
 5. Último caso: pedir para desligarem e religarem a caixa, ou reiniciar o PC (Loja → Ajustes → **Reiniciar agente**
    antes de reiniciar o PC inteiro).
+6. Continua caindo ou o Windows "perde" a caixa: no PC da loja, PowerShell **como administrador**, rode o diagnóstico do
+   Bluetooth (só lê; relatório em `C:\MarumbiSom-diagnostico\bluetooth-*.txt`). Ele mostra adaptadores repetidos,
+   driver, economia de energia do USB, se a caixa está pareada, quantas vezes o adaptador sumiu e o que o agente tentou.
+   Com ` -TesteManual` no fim, ele para o agente, pede para conectar a caixa pelo Windows e liga o agente de novo.
+
+   ```powershell
+   & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/viniramoss/marumbi-som/reiniciar-audio/scripts/diagnostico-bluetooth.ps1').TrimStart([char]0xFEFF)))
+   ```
 
 ## Caixa verde, painel dizendo "tocando", mas a loja sem som
 
