@@ -204,6 +204,11 @@ test('prende a oferta numa música da playlist', async () => {
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('button', { name: /Picanha R\$ 69,90\s*aos 0:12/ })).toBeVisible();
   // A linha abre com a playlist inteira (40 s + 45 s); três quartos da largura caem no meio da segunda música.
+  // Janela alta o bastante para a coluna de ofertas e a linha do tempo caberem juntas: assim o arraste não encosta
+  // na borda de cima e a rolagem automática (useDragAutoScroll) não move a linha no meio do arraste.
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width, height: 1400 });
+  await page.evaluate(() => window.scrollTo(0, 0));
   const track = page.getByTestId('timeline').locator('> div');
   const box = (await track.boundingBox())!;
   await page
@@ -211,6 +216,7 @@ test('prende a oferta numa música da playlist', async () => {
     .filter({ hasText: 'Picanha R$ 69,90' })
     .dragTo(track, { targetPosition: { x: box.width * 0.75, y: 100 } });
   await expect(page.getByRole('button', { name: /^Picanha R\$ 69,90: entra aos / })).toHaveCount(2);
+  await page.setViewportSize(viewport);
 
   await page.getByRole('button', { name: 'Salvar e publicar' }).click();
   await expect(page.getByText('Salva e publicada. As lojas trocam no fim da música atual.')).toBeVisible();

@@ -331,23 +331,6 @@ function Editor({ saved }: { saved: PlaylistDetail }) {
         </Card>
 
         <div className="space-y-6">
-          {!draft.shuffle && draft.anchors.length > 0 && (
-            <AnchoredOffersCard
-              rows={anchoredOffers(draft)}
-              issues={issues}
-              marked={marked}
-              onMark={setMarked}
-              onRemove={() => {
-                const count = marked.size;
-                setDraft((d) => removeAnchorsOf(d, [...marked]));
-                setMarked(new Set());
-                toast.info(
-                  `${count === 1 ? 'Oferta solta' : `${count} ofertas soltas`}. Nada muda nas lojas antes de "Salvar e publicar".`,
-                );
-              }}
-              onReplace={() => setReplacing(true)}
-            />
-          )}
           <Card>
             <CardHeader title="Lojas que tocam" subtitle="Situação depois do último salvamento." />
             <div className="space-y-4 px-5 py-4">
@@ -376,6 +359,23 @@ function Editor({ saved }: { saved: PlaylistDetail }) {
             canAnchor={draft.items.length > 0}
             onPick={(offerId) => setAnchoring({ itemKey: draft.items[0]!.key, offerId })}
           />
+          {!draft.shuffle && draft.anchors.length > 0 && (
+            <AnchoredOffersCard
+              rows={anchoredOffers(draft)}
+              issues={issues}
+              marked={marked}
+              onMark={setMarked}
+              onRemove={() => {
+                const count = marked.size;
+                setDraft((d) => removeAnchorsOf(d, [...marked]));
+                setMarked(new Set());
+                toast.info(
+                  `${count === 1 ? 'Oferta solta' : `${count} ofertas soltas`}. Nada muda nas lojas antes de "Salvar e publicar".`,
+                );
+              }}
+              onReplace={() => setReplacing(true)}
+            />
+          )}
         </div>
       </div>
 
