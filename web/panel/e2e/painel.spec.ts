@@ -208,7 +208,7 @@ test('prende a oferta numa música da playlist', async () => {
   // na borda de cima e a rolagem automática (useDragAutoScroll) não move a linha no meio do arraste.
   const viewport = page.viewportSize()!;
   await page.setViewportSize({ width: viewport.width, height: 1400 });
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.evaluate('window.scrollTo(0, 0)');
   const track = page.getByTestId('timeline').locator('> div');
   const box = (await track.boundingBox())!;
   await page
