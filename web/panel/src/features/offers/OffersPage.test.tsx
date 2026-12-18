@@ -1,6 +1,6 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { keys, useChangeOfferStores, useChangeOfferValidity } from '../../api/queries';
+import { keys, useChangeOfferStores, useChangeOfferValidity, useSwapOfferAnchors } from '../../api/queries';
 import type { OfferSummary } from '../../api/types';
 import { storeSummary } from '../../test/fixtures';
 import { renderScreen } from '../../test/render';
@@ -8,11 +8,13 @@ import { OffersPage } from './OffersPage';
 
 const changeValidity = vi.fn();
 const changeStores = vi.fn();
+const swapAnchors = vi.fn();
 
 vi.mock('../../api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/queries')>()),
   useChangeOfferValidity: vi.fn(),
   useChangeOfferStores: vi.fn(),
+  useSwapOfferAnchors: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -22,6 +24,8 @@ beforeEach(() => {
   changeStores.mockReset();
   changeStores.mockResolvedValue([]);
   vi.mocked(useChangeOfferStores).mockReturnValue({ mutateAsync: changeStores } as never);
+  swapAnchors.mockReset();
+  vi.mocked(useSwapOfferAnchors).mockReturnValue({ mutateAsync: swapAnchors } as never);
 });
 
 function offer(overrides: Partial<OfferSummary> = {}): OfferSummary {
@@ -177,5 +181,83 @@ describe('OffersPage', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Loja 1' }));
     await user.click(within(dialog).getByRole('button', { name: 'Mover para Loja 1' }));
     expect(changeStores).toHaveBeenCalledWith({ offerIds: [2, 3], storeIds: [1] });
+  });
+
+  it('troca a oferta antiga pela nova em todas as playlists e desativa a antiga (D42)', async () => {
+    const user = userEvent.setup();
+    swapAnchors.mockResolvedValue({
+      moved: 5,
+      removed: 1,
+      playlists: [
+        { id: 1, name: 'Manhã' },
+        { id: 2, name: 'Tarde' },
+      ],
+    });
+    renderScreen(<OffersPage />, [
+      [
+        keys.offers,
+        [
+          offer({ id: 3, name: 'Picanha R$ 59,90', anchorCount: 6 }),
+          offer({ id: 4, name: 'Costela', anchorCount: 2 }),
+          offer({ id: 5, name: 'Horário de atendimento', anchorCount: 0, ruleCount: 1 }),
+          offer({ id: 6, name: 'Picanha R$ 54,90', status: 'scheduled', anchorCount: 0, ruleCount: 0 }),
+        ],
+      ],
+      [keys.stores, []],
+    ]);
+
+    // Oferta que não está presa em música não tem o que tirar.
+    await user.click(screen.getByLabelText('Selecionar Horário de atendimento'));
+    expect(screen.getByRole('button', { name: 'Trocar nas playlists' })).toBeDisabled();
+    await user.click(screen.getByLabelText('Selecionar Horário de atendimento'));
+
+    await user.click(screen.getByLabelText('Selecionar Picanha R$ 59,90'));
+    await user.click(screen.getByRole('button', { name: 'Trocar nas playlists' }));
+    const dialog = screen.getByRole('dialog', { name: 'Trocar a oferta presa' });
+    // A de nome parecido vem primeiro e já marcada, mesmo agendada.
+    const options = within(dialog).getAllByRole('radio');
+    expect(options[0]).toHaveTextContent('Picanha R$ 54,90');
+    expect(options[0]).toHaveAttribute('aria-checked', 'true');
+    expect(options[0]).toHaveTextContent('ainda não está presa');
+    expect(within(dialog).getByRole('radio', { name: /Costela/ })).toHaveTextContent('presa em 2 músicas');
+    expect(within(dialog).queryByRole('radio', { name: /59,90/ })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('checkbox', { name: /Desativar a oferta antiga/ })).toBeChecked();
+
+    await user.type(within(dialog).getByRole('searchbox'), 'coste');
+    expect(within(dialog).getAllByRole('radio')).toHaveLength(1);
+    await user.clear(within(dialog).getByRole('searchbox'));
+
+    await user.click(within(dialog).getByRole('button', { name: 'Trocar por "Picanha R$ 54,90"' }));
+    expect(swapAnchors).toHaveBeenCalledWith({ offerIds: [3], replaceWith: 6, disable: true });
+    expect(
+      await screen.findByText(
+        '"Picanha R$ 54,90" entrou no lugar em 6 músicas em 2 playlists. A antiga foi desativada. As lojas recebem a mudança em instantes.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('tira várias ofertas das playlists de uma vez, sem desativar por padrão (D42)', async () => {
+    const user = userEvent.setup();
+    swapAnchors.mockResolvedValue({ moved: 0, removed: 3, playlists: [{ id: 1, name: 'Manhã' }] });
+    renderScreen(<OffersPage />, [
+      [
+        keys.offers,
+        [offer({ id: 3, name: 'Picanha', anchorCount: 2 }), offer({ id: 4, name: 'Costela', anchorCount: 1 })],
+      ],
+      [keys.stores, []],
+    ]);
+
+    await user.click(screen.getByRole('checkbox', { name: 'Selecionar todas as ofertas' }));
+    await user.click(screen.getByRole('button', { name: 'Tirar das playlists' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('checkbox', { name: /Desativar as 2 ofertas antigas/ })).not.toBeChecked();
+    await user.click(within(dialog).getByRole('button', { name: 'Tirar de 3 músicas' }));
+
+    expect(swapAnchors).toHaveBeenCalledWith({ offerIds: [3, 4], replaceWith: null, disable: false });
+    expect(
+      await screen.findByText(
+        'Ofertas tiradas de 3 músicas na playlist Manhã. As lojas recebem a mudança em instantes.',
+      ),
+    ).toBeInTheDocument();
   });
 });

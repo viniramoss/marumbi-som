@@ -285,6 +285,64 @@ public sealed class OffersTests
     }
 
     [Fact]
+    public async Task Trocar_ou_tirar_ofertas_presas_em_todas_as_playlists_de_uma_vez()
+    {
+        await using var hub = await HubHarness.StartAsync(Now);
+        var admin = await hub.AdminClientAsync();
+        var first = await hub.SeedTrackAsync("Primeira", 100_000);
+        var second = await hub.SeedTrackAsync("Segunda", 60_000);
+        var (storeId, playlistId) = await ManifestTests.StoreWithPlaylistAsync(admin, [first, second]);
+        var other = (await HubHarness.JsonAsync(await admin.PostAsJsonAsync("/api/playlists", new { name = "Domingo" }))).GetProperty("id").GetInt32();
+        await HubHarness.JsonAsync(await admin.PutAsJsonAsync($"/api/playlists/{other}/items", new[] { new { hash = first } }));
+        var audio = await hub.SeedTrackAsync("Picanha", 12_000, TrackKind.Offer);
+
+        async Task<int> CreateAsync(string name) =>
+            (await HubHarness.JsonAsync(await admin.PostAsJsonAsync("/api/offers", new { name, audioHash = audio, validFrom = Now.AddHours(-1), validUntil = Now.AddDays(3) })))
+                .GetProperty("offer").GetProperty("id").GetInt32();
+        async Task<List<string>> ItemsAsync(int id) =>
+            (await HubHarness.JsonAsync(await admin.GetAsync($"/api/playlists/{id}"))).GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetString()!).ToList();
+
+        var old = await CreateAsync("Picanha R$ 59,90");
+        var cheaper = await CreateAsync("Picanha R$ 54,90");
+        var costela = await CreateAsync("Costela");
+        var items = await ItemsAsync(playlistId);
+        var otherItems = await ItemsAsync(other);
+        // A antiga em três pontos (duas playlists); a nova já presa num deles (não pode duplicar).
+        await HubHarness.JsonAsync(await admin.PutAsJsonAsync($"/api/playlists/{playlistId}/anchors", new object[]
+        {
+            new { offerId = old, itemId = items[0], offsetMs = 10_000 },
+            new { offerId = old, itemId = items[1], offsetMs = 20_000 },
+            new { offerId = cheaper, itemId = items[1], offsetMs = 20_000 },
+            new { offerId = costela, itemId = items[0], offsetMs = 30_000 },
+        }));
+        await HubHarness.JsonAsync(await admin.PutAsJsonAsync($"/api/playlists/{other}/anchors", new[] { new { offerId = old, itemId = otherItems[0], offsetMs = 5_000 } }));
+
+        var swapped = await HubHarness.JsonAsync(await admin.PostAsJsonAsync("/api/offers/anchors", new { offerIds = new[] { old }, replaceWith = cheaper, disable = true }));
+        Assert.Equal(2, swapped.GetProperty("moved").GetInt32());
+        Assert.Equal(1, swapped.GetProperty("removed").GetInt32());
+        Assert.Equal(new[] { "Domingo", "Playlist" }, swapped.GetProperty("playlists").EnumerateArray().Select(p => p.GetProperty("name").GetString()));
+
+        var anchors = (await HubHarness.JsonAsync(await admin.GetAsync($"/api/playlists/{playlistId}"))).GetProperty("anchors").EnumerateArray()
+            .Select(a => (a.GetProperty("offerId").GetInt32(), a.GetProperty("itemId").GetString()!, a.GetProperty("offsetMs").GetInt64())).Order().ToList();
+        Assert.Equal(new[] { (cheaper, items[0], 10_000L), (cheaper, items[1], 20_000L), (costela, items[0], 30_000L) }.Order(), anchors);
+        var oldDetail = await HubHarness.JsonAsync(await admin.GetAsync($"/api/offers/{old}"));
+        Assert.Equal(0, oldDetail.GetProperty("offer").GetProperty("anchorCount").GetInt32());
+        Assert.False(oldDetail.GetProperty("offer").GetProperty("enabled").GetBoolean());
+        Assert.Equal(3, (await HubHarness.JsonAsync(await admin.GetAsync($"/api/offers/{cheaper}"))).GetProperty("offer").GetProperty("anchorCount").GetInt32());
+        Assert.Equal(3, (await ManifestTests.LatestAsync(hub, storeId)).Spots.Placements.Count);
+
+        // Tirar várias de uma vez, sem oferta nova: a desativação é opcional.
+        var removed = await HubHarness.JsonAsync(await admin.PostAsJsonAsync("/api/offers/anchors", new { offerIds = new[] { cheaper, costela } }));
+        Assert.Equal((0, 4), (removed.GetProperty("moved").GetInt32(), removed.GetProperty("removed").GetInt32()));
+        Assert.Empty(await hub.WithDbAsync(db => db.OfferPlacements.ToListAsync()));
+        Assert.True((await HubHarness.JsonAsync(await admin.GetAsync($"/api/offers/{cheaper}"))).GetProperty("offer").GetProperty("enabled").GetBoolean());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/offers/anchors", new { offerIds = Array.Empty<int>() })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/offers/anchors", new { offerIds = new[] { old }, replaceWith = old })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/offers/anchors", new { offerIds = new[] { old }, replaceWith = 999 })).StatusCode);
+    }
+
+    [Fact]
     public async Task Ancora_durante_presa_ao_item_valida_o_tempo_e_aparece_na_playlist_e_na_oferta()
     {
         await using var hub = await HubHarness.StartAsync(Now);

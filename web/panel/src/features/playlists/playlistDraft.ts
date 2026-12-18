@@ -102,6 +102,53 @@ export function removeAnchor(draft: Draft, key: string): Draft {
   return { ...draft, anchors: draft.anchors.filter((a) => a.key !== key) };
 }
 
+/** Solta de uma vez todas as ofertas marcadas, em todas as músicas (D42). */
+export function removeAnchorsOf(draft: Draft, offerIds: readonly number[]): Draft {
+  const ids = new Set(offerIds);
+  return { ...draft, anchors: draft.anchors.filter((a) => !ids.has(a.offerId)) };
+}
+
+/**
+ * Troca as ofertas marcadas por outra no mesmo ponto (mesma música e tempo), D42. Se a nova já estiver presa no mesmo
+ * ponto, a antiga só sai, para não tocar duas vezes juntas.
+ */
+export function replaceAnchorsOf(
+  draft: Draft,
+  offerIds: readonly number[],
+  offer: { id: number; name: string },
+): Draft {
+  const ids = new Set(offerIds);
+  if (ids.has(offer.id)) return draft;
+  const point = (a: DraftAnchor) => `${a.kind}|${a.itemKey}|${a.offsetMs ?? ''}`;
+  const taken = new Set(draft.anchors.filter((a) => a.offerId === offer.id).map(point));
+  const anchors: DraftAnchor[] = [];
+  for (const anchor of draft.anchors) {
+    if (!ids.has(anchor.offerId)) {
+      anchors.push(anchor);
+      continue;
+    }
+    if (taken.has(point(anchor))) continue;
+    taken.add(point(anchor));
+    anchors.push({ ...anchor, offerId: offer.id, offerName: offer.name });
+  }
+  return { ...draft, anchors };
+}
+
+/** Ofertas presas na playlist, uma linha por oferta, na ordem em que aparecem primeiro. */
+export function anchoredOffers(draft: Draft): { offerId: number; offerName: string; count: number }[] {
+  const rows = new Map<number, { offerId: number; offerName: string; count: number }>();
+  const order = new Map(draft.items.map((item, index) => [item.key, index]));
+  const sorted = [...draft.anchors].sort(
+    (a, b) => (order.get(a.itemKey) ?? 0) - (order.get(b.itemKey) ?? 0) || (a.offsetMs ?? 0) - (b.offsetMs ?? 0),
+  );
+  for (const anchor of sorted) {
+    const row = rows.get(anchor.offerId);
+    if (row) row.count++;
+    else rows.set(anchor.offerId, { offerId: anchor.offerId, offerName: anchor.offerName, count: 1 });
+  }
+  return [...rows.values()];
+}
+
 /** Ligar o aleatório solta todas as ofertas presas (âncoras só existem em playlist sequencial). */
 export function setShuffle(draft: Draft, shuffle: boolean): Draft {
   return { ...draft, shuffle, anchors: shuffle ? [] : draft.anchors };

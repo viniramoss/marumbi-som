@@ -1,6 +1,9 @@
 import { playlistDetail } from '../../test/fixtures';
 import {
   addTracks,
+  anchoredOffers,
+  removeAnchorsOf,
+  replaceAnchorsOf,
   anchorsChanged,
   draftFrom,
   isDirty,
@@ -107,6 +110,53 @@ describe('playlistDraft', () => {
       expect(toAnchorsInput(draft, savedItems)).toEqual([
         { offerId: 3, itemId: 'item-3', offsetMs: 10_000, kind: 'anchorDuring' },
       ]);
+    });
+  });
+
+  describe('ofertas presas em lote (D42)', () => {
+    const point = (offerId: number, itemKey: string, offsetMs: number) => ({
+      key: `k-${offerId}-${itemKey}-${offsetMs}`,
+      offerId,
+      offerName: `Oferta ${offerId}`,
+      itemKey,
+      kind: 'anchorDuring',
+      offsetMs,
+    });
+    const base = {
+      ...draftFrom(saved),
+      anchors: [
+        point(3, 'item-2', 5_000),
+        point(5, 'item-1', 20_000),
+        point(3, 'item-1', 10_000),
+        point(7, 'item-2', 5_000),
+      ],
+    };
+
+    it('lista uma linha por oferta, na ordem da playlist, com quantas músicas', () => {
+      expect(anchoredOffers(base)).toEqual([
+        { offerId: 3, offerName: 'Oferta 3', count: 2 },
+        { offerId: 5, offerName: 'Oferta 5', count: 1 },
+        { offerId: 7, offerName: 'Oferta 7', count: 1 },
+      ]);
+    });
+
+    it('solta todas as marcadas de uma vez', () => {
+      expect(removeAnchorsOf(base, [3, 7]).anchors.map((a) => a.offerId)).toEqual([5]);
+    });
+
+    it('troca no mesmo ponto pela oferta nova, solta ou já presa, sem duplicar', () => {
+      const swapped = replaceAnchorsOf(base, [3], { id: 7, name: 'Picanha nova' });
+      // No item-2 aos 5 s a 7 já estava: a 3 só sai.
+      expect(swapped.anchors.map((a) => [a.offerId, a.itemKey, a.offsetMs])).toEqual([
+        [5, 'item-1', 20_000],
+        [7, 'item-1', 10_000],
+        [7, 'item-2', 5_000],
+      ]);
+      expect(swapped.anchors.find((a) => a.itemKey === 'item-1' && a.offerId === 7)?.offerName).toBe('Picanha nova');
+
+      const fresh = replaceAnchorsOf(base, [3, 5], { id: 9, name: 'Costela' });
+      expect(fresh.anchors.filter((a) => a.offerId === 9)).toHaveLength(3);
+      expect(replaceAnchorsOf(base, [3], { id: 3, name: 'x' })).toBe(base);
     });
   });
 });

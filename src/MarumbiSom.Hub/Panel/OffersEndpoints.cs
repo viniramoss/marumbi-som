@@ -31,6 +31,8 @@ public static class OffersEndpoints
             .Returns<IReadOnlyList<OfferSummary>>(StatusCodes.Status201Created, StatusCodes.Status400BadRequest);
         api.MapPost("/offers/stores", ChangeStoresAsync)
             .Returns<IReadOnlyList<OfferSummary>>(StatusCodes.Status200OK, StatusCodes.Status400BadRequest);
+        api.MapPost("/offers/anchors", SwapAnchorsAsync)
+            .Returns<AnchorsSwapResult>(StatusCodes.Status200OK, StatusCodes.Status400BadRequest);
         api.MapGet("/offers/{id:int}", GetAsync).Returns<OfferDetail>(StatusCodes.Status200OK, StatusCodes.Status404NotFound);
         api.MapPost("/offers/validity", ChangeValidityAsync)
             .Returns<IReadOnlyList<OfferSummary>>(StatusCodes.Status200OK, StatusCodes.Status400BadRequest);
@@ -258,6 +260,83 @@ public static class OffersEndpoints
         panel.Changed("offers");
         var context = await SummaryContextAsync(db, null, now, cancellationToken);
         return Results.Ok(offers.OrderBy(o => o.Id).Select(o => Summary(o, context, now)).ToList());
+    }
+
+    /// <summary>
+    /// Tirar ou trocar ofertas presas em todas as playlists de uma vez (D42, pedido de 18/12/2026: depois de mudar o
+    /// preço e subir a oferta nova, não precisar caçar a antiga em cada música). Sem <c>replaceWith</c> as âncoras das
+    /// ofertas marcadas saem; com ele, cada âncora passa para a oferta nova no mesmo ponto (mesma música e tempo). Se a
+    /// oferta nova já estiver presa nesse ponto, a antiga só sai, sem duplicar. Um manifesto novo por loja no fim.
+    /// </summary>
+    private static async Task<IResult> SwapAnchorsAsync(
+        AnchorsSwapInput input, HubDb db, ManifestPublisher publisher, PanelHub panel, ClaimsPrincipal user, TimeProvider time, CancellationToken cancellationToken)
+    {
+        var ids = (input.OfferIds ?? []).Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            return ApiResults.BadRequest("Escolha pelo menos uma oferta.");
+        }
+
+        if (input.ReplaceWith is { } target && ids.Contains(target))
+        {
+            return ApiResults.BadRequest("A oferta nova não pode estar entre as que vão sair.");
+        }
+
+        var wanted = input.ReplaceWith is { } replacement ? [.. ids, replacement] : ids;
+        var offers = await db.Offers.Where(o => wanted.Contains(o.Id)).ToListAsync(cancellationToken);
+        if (offers.Count != wanted.Count)
+        {
+            return ApiResults.BadRequest("Oferta não encontrada. Recarregue a lista de ofertas.");
+        }
+
+        var placements = await db.OfferPlacements
+            .Where(p => ids.Contains(p.OfferId) && (p.Kind == PlacementKinds.AnchorDuring || p.Kind == PlacementKinds.AnchorBetween))
+            .OrderBy(p => p.Id)
+            .ToListAsync(cancellationToken);
+        var taken = input.ReplaceWith is { } newId
+            ? (await db.OfferPlacements.AsNoTracking()
+                .Where(p => p.OfferId == newId && (p.Kind == PlacementKinds.AnchorDuring || p.Kind == PlacementKinds.AnchorBetween))
+                .ToListAsync(cancellationToken)).Select(PointOf).ToHashSet(StringComparer.Ordinal)
+            : [];
+        var moved = 0;
+        var removed = 0;
+        foreach (var placement in placements)
+        {
+            if (input.ReplaceWith is { } to && taken.Add(PointOf(placement)))
+            {
+                placement.OfferId = to;
+                moved++;
+            }
+            else
+            {
+                db.OfferPlacements.Remove(placement);
+                removed++;
+            }
+        }
+
+        var now = time.GetUtcNow();
+        if (input.Disable == true)
+        {
+            foreach (var offer in offers.Where(o => ids.Contains(o.Id)))
+            {
+                offer.Enabled = false;
+                offer.UpdatedAt = now;
+            }
+        }
+
+        var playlistIds = placements.Select(p => p.PlaylistId!.Value).Distinct().ToList();
+        var playlists = await db.Playlists.AsNoTracking().Where(p => playlistIds.Contains(p.Id))
+            .Select(p => new TracksEndpoints.PlaylistRef(p.Id, p.Name)).ToListAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        db.Audit(user, time, "offers.anchors", string.Join(",", ids.Order().Select(Key)), new { input.ReplaceWith, input.Disable, moved, removed });
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await publisher.RegenerateAllAsync(cancellationToken);
+        panel.Changed(["playlists", "offers", .. playlistIds.Select(id => $"playlist:{id}")]);
+        return Results.Ok(new AnchorsSwapResult(
+            moved, removed, playlists.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList()));
+
+        static string PointOf(OfferPlacement p) => $"{p.Kind}|{p.PlaylistId}|{p.PlaylistItemId}|{p.OffsetMs}";
     }
 
     /// <summary>
@@ -637,6 +716,16 @@ public static class OffersEndpoints
     /// <param name="ExtendDays">Prorroga cada oferta este número de dias (1 a 365), a partir do fim atual ou de hoje.</param>
     /// <param name="ValidUntil">O mesmo fim para todas.</param>
     public sealed record ValidityInput(IReadOnlyList<int>? OfferIds, int? ExtendDays, DateTimeOffset? ValidUntil);
+
+    /// <summary>Tirar ou trocar as ofertas presas em todas as playlists (D42).</summary>
+    /// <param name="ReplaceWith">Oferta que fica no lugar, no mesmo ponto de cada música; nulo = só tirar.</param>
+    /// <param name="Disable">Desativa também as ofertas que saíram, para pararem de tocar pelas regras de tempo.</param>
+    public sealed record AnchorsSwapInput(IReadOnlyList<int>? OfferIds, int? ReplaceWith, bool? Disable);
+
+    /// <param name="Moved">Pontos que passaram para a oferta nova.</param>
+    /// <param name="Removed">Pontos que saíram (sem oferta nova, ou porque ela já estava presa ali).</param>
+    /// <param name="Playlists">Playlists que mudaram.</param>
+    public sealed record AnchorsSwapResult(int Moved, int Removed, IReadOnlyList<TracksEndpoints.PlaylistRef> Playlists);
 
     /// <summary>Pasta (lojas) de várias ofertas (D40 b): <c>storeIds</c> vazio = Geral, todas as lojas.</summary>
     public sealed record StoresInput(IReadOnlyList<int>? OfferIds, IReadOnlyList<int>? StoreIds);
