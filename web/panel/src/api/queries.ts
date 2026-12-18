@@ -9,6 +9,7 @@ import type {
   OfferInput,
   OfferValidityInput,
   OfferStoresInput,
+  AnchorsSwapInput,
   OfferSummary,
   PlaylistDetail,
   ReleaseInfo,
@@ -398,6 +399,21 @@ export function useChangeOfferStores() {
       void client.invalidateQueries({ queryKey: keys.offers });
       void client.invalidateQueries({ queryKey: ['offer'] });
       void client.invalidateQueries({ queryKey: ['storeOffers'] });
+      void client.invalidateQueries({ queryKey: ['playlist'] });
+    },
+  });
+}
+
+/** Tira ou troca as ofertas presas em todas as playlists de uma vez (D42). */
+export function useSwapOfferAnchors() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AnchorsSwapInput) => call(api.POST('/api/offers/anchors', { body: input })),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.offers });
+      void client.invalidateQueries({ queryKey: ['offer'] });
+      void client.invalidateQueries({ queryKey: ['storeOffers'] });
+      void client.invalidateQueries({ queryKey: keys.playlists });
       void client.invalidateQueries({ queryKey: ['playlist'] });
     },
   });

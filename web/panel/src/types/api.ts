@@ -1574,6 +1574,54 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/offers/anchors': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['AnchorsSwapInput'];
+        };
+      };
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['AnchorsSwapResult'];
+          };
+        };
+        /** @description Bad Request */
+        400: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ApiError'];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/offers/{id}': {
     parameters: {
       query?: never;
@@ -2423,6 +2471,19 @@ export interface components {
       /** Format: int64 */
       offsetMs?: null | number;
       kind?: null | string;
+    };
+    AnchorsSwapInput: {
+      offerIds?: null | number[];
+      /** Format: int32 */
+      replaceWith?: null | number;
+      disable?: null | boolean;
+    };
+    AnchorsSwapResult: {
+      /** Format: int32 */
+      moved: number;
+      /** Format: int32 */
+      removed: number;
+      playlists: components['schemas']['PlaylistRef'][];
     };
     ApiError: {
       error: string;

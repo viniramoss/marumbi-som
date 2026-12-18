@@ -28,9 +28,11 @@ import {
   Pause,
   Play,
   Plus,
+  Replace,
   Save,
   Shuffle,
   Trash2,
+  Unlink,
   Volume2,
   X,
 } from 'lucide-react';
@@ -49,12 +51,14 @@ import { formatDuration, formatLongDuration } from '../../lib/format';
 import { currentPositionMs } from '../../lib/position';
 import { offerStatus } from '../offers/offerDraft';
 import { offersForPlaylist, storeNames } from '../offers/offerFolders';
+import { ReplaceOfferDialog } from '../offers/ReplaceOfferDialog';
 import { AddTracksDialog } from './AddTracksDialog';
 import { AnchorDialog, type AnchorChoice } from './AnchorDialog';
 import { anchorIssues, type AnchorIssue } from './anchorIssue';
 import { OfferDrag, PlaylistTimeline, type PlayingNow } from './PlaylistTimeline';
 import {
   addTracks,
+  anchoredOffers,
   anchorsChanged,
   anchorsOf,
   draftFrom,
@@ -62,7 +66,9 @@ import {
   moveItem,
   putAnchor,
   removeAnchor,
+  removeAnchorsOf,
   removeItem,
+  replaceAnchorsOf,
   setShuffle,
   settingsChanged,
   startTimes,
@@ -91,6 +97,9 @@ function Editor({ saved }: { saved: PlaylistDetail }) {
   const [anchoring, setAnchoring] = useState<(Partial<AnchorChoice> & { itemKey: string }) | null>(null);
   const [removing, setRemoving] = useState<DraftItem | null>(null);
   const [shuffling, setShuffling] = useState(false);
+  // Ofertas presas marcadas para soltar ou trocar juntas (D42).
+  const [marked, setMarked] = useState<ReadonlySet<number>>(new Set());
+  const [replacing, setReplacing] = useState(false);
   const offers = useOffers();
   const stores = useStores();
   const now = useNow();
@@ -322,6 +331,23 @@ function Editor({ saved }: { saved: PlaylistDetail }) {
         </Card>
 
         <div className="space-y-6">
+          {!draft.shuffle && draft.anchors.length > 0 && (
+            <AnchoredOffersCard
+              rows={anchoredOffers(draft)}
+              issues={issues}
+              marked={marked}
+              onMark={setMarked}
+              onRemove={() => {
+                const count = marked.size;
+                setDraft((d) => removeAnchorsOf(d, [...marked]));
+                setMarked(new Set());
+                toast.info(
+                  `${count === 1 ? 'Oferta solta' : `${count} ofertas soltas`}. Nada muda nas lojas antes de "Salvar e publicar".`,
+                );
+              }}
+              onReplace={() => setReplacing(true)}
+            />
+          )}
           <Card>
             <CardHeader title="Lojas que tocam" subtitle="Situação depois do último salvamento." />
             <div className="space-y-4 px-5 py-4">
@@ -381,6 +407,25 @@ function Editor({ saved }: { saved: PlaylistDetail }) {
                 }
               : undefined
           }
+        />
+      )}
+      {replacing && (
+        <ReplaceOfferDialog
+          leaving={(offers.data ?? []).filter((o) => marked.has(o.id))}
+          offers={shownOffers}
+          where="nesta playlist"
+          placedText={(o) => {
+            const count = draft.anchors.filter((a) => a.offerId === o.id).length;
+            return count === 0 ? null : `presa em ${count === 1 ? '1 música' : `${count} músicas`} desta playlist`;
+          }}
+          confirmLabel="Trocar"
+          onCancel={() => setReplacing(false)}
+          onApply={(offer) => {
+            setDraft((d) => replaceAnchorsOf(d, [...marked], { id: offer.id, name: offer.name }));
+            setMarked(new Set());
+            setReplacing(false);
+            toast.info(`"${offer.name}" entrou no lugar. Confira e use "Salvar e publicar".`);
+          }}
         />
       )}
       {removing && (
@@ -588,6 +633,128 @@ function SortableRow({
         <X className="size-4" />
       </IconButton>
     </li>
+  );
+}
+
+/**
+ * Ofertas presas nesta playlist, uma linha por oferta (D42, pedido de 18/12/2026): marcar várias para soltar de uma vez
+ * ou trocar por outra no mesmo ponto, sem caçar música por música. Tudo fica no rascunho até "Salvar e publicar".
+ */
+function AnchoredOffersCard({
+  rows,
+  issues,
+  marked,
+  onMark,
+  onRemove,
+  onReplace,
+}: {
+  rows: { offerId: number; offerName: string; count: number }[];
+  issues: ReadonlyMap<number, AnchorIssue>;
+  marked: ReadonlySet<number>;
+  onMark: (ids: ReadonlySet<number>) => void;
+  onRemove: () => void;
+  onReplace: () => void;
+}) {
+  // Oferta que deixou de estar presa sai da seleção sozinha.
+  const chosen = rows.filter((r) => marked.has(r.offerId));
+  const all = chosen.length === rows.length;
+  const notPlaying = rows.filter((r) => issues.has(r.offerId));
+  const toggle = (id: number) => {
+    const next = new Set(chosen.map((r) => r.offerId));
+    if (!next.delete(id)) next.add(id);
+    onMark(next);
+  };
+  return (
+    <Card>
+      <CardHeader
+        title={
+          <span className="inline-flex items-center gap-2">
+            <Megaphone className="size-4 text-stone-400" /> Presas nesta playlist
+          </span>
+        }
+        subtitle="Marque para soltar ou trocar várias de uma vez."
+      />
+      <div
+        className={`flex flex-wrap items-center gap-2 border-b px-5 py-2.5 ${
+          chosen.length > 0 ? 'border-brand-100 bg-brand-50/60' : 'border-stone-100'
+        }`}
+      >
+        <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-stone-600">
+          <input
+            type="checkbox"
+            aria-label="Marcar todas as ofertas presas"
+            checked={all}
+            ref={(el) => {
+              if (el) el.indeterminate = chosen.length > 0 && !all;
+            }}
+            onChange={() => onMark(new Set(all ? [] : rows.map((r) => r.offerId)))}
+            className="size-4 accent-brand-700"
+          />
+          {chosen.length === 0 ? 'Todas' : chosen.length === 1 ? '1 marcada' : `${chosen.length} marcadas`}
+        </label>
+        {chosen.length > 0 ? (
+          <span className="ml-auto flex gap-1.5">
+            <Button size="sm" variant="primary" icon={<Replace className="size-4" />} onClick={onReplace}>
+              Trocar por…
+            </Button>
+            <Button size="sm" variant="secondary" icon={<Unlink className="size-4" />} onClick={onRemove}>
+              Soltar
+            </Button>
+          </span>
+        ) : (
+          notPlaying.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onMark(new Set(notPlaying.map((r) => r.offerId)))}
+              className="ml-auto text-xs font-medium text-brand-800 hover:underline"
+            >
+              {notPlaying.length === 1 ? 'Marcar a que não toca' : `Marcar as ${notPlaying.length} que não tocam`}
+            </button>
+          )
+        )}
+      </div>
+      <ul aria-label="Ofertas presas nesta playlist" className="max-h-80 divide-y divide-stone-100 overflow-y-auto">
+        {rows.map((row) => {
+          const issue = issues.get(row.offerId);
+          return (
+            <li key={row.offerId}>
+              <label
+                className={`flex cursor-pointer items-center gap-2.5 px-5 py-2 text-sm ${
+                  marked.has(row.offerId) ? 'bg-brand-50/60' : 'hover:bg-stone-50'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  aria-label={`Marcar ${row.offerName}`}
+                  checked={marked.has(row.offerId)}
+                  onChange={() => toggle(row.offerId)}
+                  className="size-4 shrink-0 accent-brand-700"
+                />
+                <span className="min-w-0 flex-1">
+                  <span
+                    className={`block truncate font-medium ${issue ? 'text-stone-500 line-through decoration-stone-400' : 'text-stone-900'}`}
+                    title={issue ? `${issue.label}: ${issue.detail}` : undefined}
+                  >
+                    {row.offerName}
+                  </span>
+                  <span className="flex items-center gap-1.5 text-xs text-stone-500">
+                    {issue && <Badge tone="gray">{issue.label}</Badge>}
+                    em {row.count === 1 ? '1 música' : `${row.count} músicas`}
+                  </span>
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="border-t border-stone-100 px-5 py-2.5 text-xs text-stone-500">
+        Para trocar em todas as playlists de uma vez, marque a oferta em{' '}
+        <Link to="/ofertas" className="font-medium text-brand-800 hover:underline">
+          Ofertas
+        </Link>{' '}
+        e use "Trocar nas playlists".
+      </p>
+    </Card>
   );
 }
 

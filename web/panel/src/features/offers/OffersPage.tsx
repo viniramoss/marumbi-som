@@ -9,12 +9,20 @@ import {
   FolderOpen,
   Megaphone,
   Plus,
+  Replace,
+  Unlink,
   Upload,
   X,
 } from 'lucide-react';
 import { errorMessage } from '../../api/client';
-import { useChangeOfferStores, useChangeOfferValidity, useOffers, useStores } from '../../api/queries';
-import type { OfferSummary, OfferValidityInput, StoreSummary } from '../../api/types';
+import {
+  useChangeOfferStores,
+  useChangeOfferValidity,
+  useOffers,
+  useStores,
+  useSwapOfferAnchors,
+} from '../../api/queries';
+import type { AnchorsSwapResult, OfferSummary, OfferValidityInput, StoreSummary } from '../../api/types';
 import { Modal } from '../../components/Modal';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, Input, PageHeader, Spinner } from '../../components/ui';
@@ -23,6 +31,7 @@ import { useOpenOnClick } from '../../hooks/useOpenOnClick';
 import { formatDateTime, formatDuration } from '../../lib/format';
 import { DefaultValidityDays, endOfDayAfter, expiresIn, fromLocalInput, offerStatus, toLocalInput } from './offerDraft';
 import { inFolder, isGeneral, parseFolder, storeNames, type Folder } from './offerFolders';
+import { ReplaceOfferDialog } from './ReplaceOfferDialog';
 
 /** Botões de prorrogar da seleção (D39). */
 const ExtendOptions = [15, 30] as const;
@@ -110,6 +119,7 @@ export function OffersPage() {
         ) : (
           <>
             <SelectionBar
+              all={offers.data}
               offers={visible}
               chosen={chosen}
               stores={storeList}
@@ -223,11 +233,14 @@ function whenText(offer: OfferSummary): string {
  * 15 ou 30 dias, ou pôr a mesma data de fim. Prorrogar conta do fim atual ou, na vencida, de hoje.
  */
 function SelectionBar({
+  all,
   offers,
   chosen,
   stores,
   onSelect,
 }: {
+  /** Todas as ofertas, de todas as pastas: qualquer uma pode entrar no lugar das marcadas. */
+  all: OfferSummary[];
   offers: OfferSummary[];
   chosen: OfferSummary[];
   stores: StoreSummary[];
@@ -235,9 +248,13 @@ function SelectionBar({
 }) {
   const change = useChangeOfferValidity();
   const move = useChangeOfferStores();
+  const swap = useSwapOfferAnchors();
   const toast = useToast();
   const [picking, setPicking] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [swapping, setSwapping] = useState<'trocar' | 'tirar' | null>(null);
+  // Só as marcadas que estão presas em alguma música entram na troca (D42).
+  const anchored = chosen.filter((o) => o.anchorCount > 0);
   const [running, setRunning] = useState<string | null>(null);
   const expired = offers.filter((o) => o.status === 'expired');
   const count = chosen.length === 1 ? '1 oferta' : `${chosen.length} ofertas`;
@@ -260,8 +277,8 @@ function SelectionBar({
     return (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-stone-100 px-5 py-3 text-sm text-stone-500">
         <span>
-          Marque as ofertas para prorrogar, mudar a data{stores.length > 1 ? ' ou mudar de pasta' : ''} de várias
-          juntas.
+          Marque as ofertas para prorrogar, mudar a data{stores.length > 1 ? ', mudar de pasta' : ''} ou tirar e trocar
+          nas playlists de várias juntas.
         </span>
         {expired.length > 0 && (
           <Button size="sm" variant="secondary" onClick={() => onSelect(expired.map((o) => o.id))}>
@@ -319,6 +336,26 @@ function SelectionBar({
         )}
         <Button
           size="sm"
+          variant="secondary"
+          icon={<Replace className="size-4" />}
+          disabled={running !== null || anchored.length === 0}
+          title={anchored.length === 0 ? 'Nenhuma oferta marcada está presa em música' : undefined}
+          onClick={() => setSwapping('trocar')}
+        >
+          Trocar nas playlists
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<Unlink className="size-4" />}
+          disabled={running !== null || anchored.length === 0}
+          title={anchored.length === 0 ? 'Nenhuma oferta marcada está presa em música' : undefined}
+          onClick={() => setSwapping('tirar')}
+        >
+          Tirar das playlists
+        </Button>
+        <Button
+          size="sm"
           variant="ghost"
           icon={<X className="size-4" />}
           disabled={running !== null}
@@ -331,6 +368,27 @@ function SelectionBar({
         Prorrogar soma os dias no fim de cada oferta; a que já venceu volta a valer contando de hoje. O fim fica às
         23:59.
       </p>
+      {swapping && (
+        <SwapDialog
+          mode={swapping}
+          leaving={anchored}
+          offers={all}
+          busy={running === 'ancoras'}
+          onCancel={() => setSwapping(null)}
+          onApply={(replaceWith, disable) => {
+            setRunning('ancoras');
+            swap
+              .mutateAsync({ offerIds: anchored.map((o) => o.id), replaceWith: replaceWith?.id ?? null, disable })
+              .then((result) => {
+                toast.success(swapMessage(result, replaceWith, disable ? anchored.length : 0));
+                onSelect([]);
+                setSwapping(null);
+              })
+              .catch((error: unknown) => toast.error(errorMessage(error)))
+              .finally(() => setRunning(null));
+          }}
+        />
+      )}
       {moving && (
         <MoveDialog
           chosen={chosen}
@@ -368,6 +426,117 @@ function SelectionBar({
         />
       )}
     </div>
+  );
+}
+
+const points = (n: number) => (n === 1 ? '1 música' : `${n} músicas`);
+const playlistsText = (result: AnchorsSwapResult) =>
+  result.playlists.length === 1
+    ? `na playlist ${result.playlists[0]!.name}`
+    : `em ${result.playlists.length} playlists`;
+
+function swapMessage(result: AnchorsSwapResult, replaceWith: OfferSummary | null, disabled: number): string {
+  const done = replaceWith
+    ? `"${replaceWith.name}" entrou no lugar em ${points(result.moved + result.removed)} ${playlistsText(result)}.`
+    : `Ofertas tiradas de ${points(result.removed)} ${playlistsText(result)}.`;
+  const off =
+    disabled === 0 ? '' : disabled === 1 ? ' A antiga foi desativada.' : ` As ${disabled} antigas foram desativadas.`;
+  return `${done}${off} As lojas recebem a mudança em instantes.`;
+}
+
+/**
+ * Tirar das playlists ou trocar por outra oferta (D42), em todas as playlists de uma vez. Desativar a antiga faz ela
+ * parar de tocar também pelas regras de tempo, que continuam valendo depois de soltar.
+ */
+function SwapDialog({
+  mode,
+  leaving,
+  offers,
+  busy,
+  onCancel,
+  onApply,
+}: {
+  mode: 'trocar' | 'tirar';
+  leaving: OfferSummary[];
+  offers: OfferSummary[];
+  busy: boolean;
+  onCancel: () => void;
+  onApply: (replaceWith: OfferSummary | null, disable: boolean) => void;
+}) {
+  // Na troca (preço novo), a antiga normalmente deve parar de tocar de vez.
+  const [disable, setDisable] = useState(mode === 'trocar');
+  const total = leaving.reduce((sum, o) => sum + o.anchorCount, 0);
+  const withRules = leaving.filter((o) => o.ruleCount > 0 && o.enabled);
+  const disableBox = (
+    <label className="flex items-start gap-2 rounded-lg bg-stone-50 px-3 py-2.5 text-sm ring-1 ring-stone-200">
+      <input
+        type="checkbox"
+        checked={disable}
+        onChange={(e) => setDisable(e.target.checked)}
+        className="mt-0.5 size-4 accent-brand-700"
+      />
+      <span>
+        <span className="block font-medium text-stone-900">
+          {leaving.length === 1 ? 'Desativar a oferta antiga' : `Desativar as ${leaving.length} ofertas antigas`}
+        </span>
+        <span className="block text-xs text-stone-500">
+          {withRules.length > 0
+            ? `${withRules.map((o) => `"${o.name}"`).join(', ')} também ${withRules.length === 1 ? 'toca' : 'tocam'} por regra de tempo e ${withRules.length === 1 ? 'continua' : 'continuam'} tocando se não desativar.`
+            : 'Ela fica na lista de Ofertas e pode ser reativada quando quiser.'}
+        </span>
+      </span>
+    </label>
+  );
+
+  if (mode === 'trocar') {
+    return (
+      <ReplaceOfferDialog
+        leaving={leaving}
+        offers={offers}
+        busy={busy}
+        where="em qualquer playlist"
+        placedText={(o) => (o.anchorCount > 0 ? `presa em ${points(o.anchorCount)}` : null)}
+        confirmLabel="Trocar"
+        onCancel={onCancel}
+        onApply={(offer) => onApply(offer, disable)}
+      >
+        {disableBox}
+      </ReplaceOfferDialog>
+    );
+  }
+
+  return (
+    <Modal
+      title={leaving.length === 1 ? 'Tirar a oferta das playlists?' : `Tirar ${leaving.length} ofertas das playlists?`}
+      onClose={onCancel}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onCancel} disabled={busy}>
+            Cancelar
+          </Button>
+          <Button variant="danger" busy={busy} onClick={() => onApply(null, disable)}>
+            Tirar de {points(total)}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-stone-600">
+          {leaving.length === 1 ? 'A oferta sai' : 'As ofertas saem'} de todas as músicas onde{' '}
+          {leaving.length === 1 ? 'está presa' : 'estão presas'}, em todas as playlists. As lojas recebem a mudança em
+          instantes.
+        </p>
+        <ul className="max-h-48 space-y-1 overflow-y-auto text-sm text-stone-700">
+          {leaving.map((offer) => (
+            <li key={offer.id} className="flex items-center justify-between gap-3">
+              <span className="truncate">{offer.name}</span>
+              <span className="shrink-0 text-xs text-stone-500">presa em {points(offer.anchorCount)}</span>
+            </li>
+          ))}
+        </ul>
+        {disableBox}
+      </div>
+    </Modal>
   );
 }
 
